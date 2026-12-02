@@ -1,12 +1,11 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Ipc;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
 namespace HousingFrenzy.Services;
@@ -19,27 +18,19 @@ public enum HousingScanPhase
     EnterInterior,
     WaitInteriorLoad,
     OpenHousingMenu,
+    WaitStoreroomLoad,
     CaptureSnapshot,
     Done,
 }
 
 /// <summary>
-/// Automatically travels to the player's Private House, FC House, or Apartment via Lifestream,
-/// walks to the Entrance via vnavmesh, enters the interior, opens the Housing Storeroom/Placed
-/// containers so the game loads every item into memory, and captures a full snapshot!
+/// Automatically travels to the player's Private House (/li home), FC House (/li fc), or Apartment (/li apt)
+/// via Lifestream, uses native HousingManager.IsInside() to verify interior entry, opens the real Housing
+/// MainCommand menu so the server populates Storeroom &amp; Placed Furniture containers, and snapshots them!
 /// </summary>
 public sealed unsafe class HousingScanService : IDisposable
 {
-    // All FFXIV indoor housing & apartment territory IDs (Mist, Lavender Beds, Goblet, Shirogane, Empyreum — S/M/L/Apt/FC Room)
-    private static readonly HashSet<uint> IndoorHousingTerritories =
-    [
-        282, 283, 284, 342, 343, 344, 345, 346, 347, // Mist, Lavender Beds, Goblet S/M/L
-        384, 385, 386,                               // FC Private Chambers (ARR)
-        608, 609, 610,                               // Apartments (ARR)
-        649, 650, 651, 652, 655,                     // Shirogane S/M/L/FC/Apt
-        980, 981, 982, 983, 999,                     // Empyreum S/M/L/FC/Apt
-    ];
-
+    private readonly LuminaItemCatalog catalog;
     private readonly InventoryScannerService scanner;
     private readonly ICallGateSubscriber<bool> lsIsBusy;
     private readonly ICallGateSubscriber<bool> vnavIsReady;
@@ -58,8 +49,9 @@ public sealed unsafe class HousingScanService : IDisposable
     public string StatusEn { get; private set; } = string.Empty;
     public string StatusPt { get; private set; } = string.Empty;
 
-    public HousingScanService(InventoryScannerService scanner)
+    public HousingScanService(LuminaItemCatalog catalog, InventoryScannerService scanner)
     {
+        this.catalog = catalog;
         this.scanner = scanner;
         var pi = Plugin.PluginInterface;
         lsIsBusy = pi.GetIpcSubscriber<bool>("Lifestream.IsBusy");
@@ -72,7 +64,8 @@ public sealed unsafe class HousingScanService : IDisposable
 
     public static bool IsInsideHousingInterior()
     {
-        return IndoorHousingTerritories.Contains(Plugin.ClientState.TerritoryType);
+        var hm = HousingManager.Instance();
+        return hm != null && hm->IsInside();
     }
 
     public void Start(Action? onCompleted = null)
@@ -83,9 +76,9 @@ public sealed unsafe class HousingScanService : IDisposable
             return;
         }
 
+        catalog.EnsureInitialized();
         onCompletedCallback = onCompleted;
 
-        // If already inside a house/apartment, jump straight to opening Housing menu & scanning!
         if (IsInsideHousingInterior())
         {
             EnterPhase(HousingScanPhase.OpenHousingMenu);
@@ -116,12 +109,13 @@ public sealed unsafe class HousingScanService : IDisposable
 
         switch (Phase)
         {
-            case HousingScanPhase.TeleportToEstate: TickTeleportToEstate(now); break;
-            case HousingScanPhase.WalkToEntrance:   TickWalkToEntrance(now); break;
-            case HousingScanPhase.EnterInterior:    TickEnterInterior(now); break;
-            case HousingScanPhase.WaitInteriorLoad: TickWaitInteriorLoad(now); break;
-            case HousingScanPhase.OpenHousingMenu:  TickOpenHousingMenu(now); break;
-            case HousingScanPhase.CaptureSnapshot:  TickCaptureSnapshot(now); break;
+            case HousingScanPhase.TeleportToEstate:  TickTeleportToEstate(now); break;
+            case HousingScanPhase.WalkToEntrance:    TickWalkToEntrance(now); break;
+            case HousingScanPhase.EnterInterior:     TickEnterInterior(now); break;
+            case HousingScanPhase.WaitInteriorLoad:  TickWaitInteriorLoad(now); break;
+            case HousingScanPhase.OpenHousingMenu:   TickOpenHousingMenu(now); break;
+            case HousingScanPhase.WaitStoreroomLoad: TickWaitStoreroomLoad(now); break;
+            case HousingScanPhase.CaptureSnapshot:   TickCaptureSnapshot(); break;
         }
     }
 
@@ -137,22 +131,23 @@ public sealed unsafe class HousingScanService : IDisposable
     {
         if (IsInsideHousingInterior())
         {
-            EnterPhase(HousingScanPhase.OpenHousingMenu);
+            EnterPhase(HousingScanPhase.WaitInteriorLoad);
             return;
         }
 
         if (Plugin.Condition[ConditionFlag.BetweenAreas] || Plugin.Condition[ConditionFlag.BetweenAreas51] || IsLifestreamBusy())
         {
-            SetStatus("Teleporting to your estate...", "Teleportando para sua casa/apartamento...");
-            nextTickUtc = now.AddMilliseconds(500);
+            SetStatus("Traveling to your estate via Lifestream...", "Indo para sua casa/apartamento via Lifestream...");
+            nextTickUtc = now.AddMilliseconds(600);
             return;
         }
 
         if (commandIssued)
         {
-            // Arrived outside estate (or Lifestream already walked us inside)
+            // Lifestream finished — if it already entered the house, IsInsideHousingInterior() catches it above;
+            // otherwise walk to the front door / apartment entrance!
             EnterPhase(HousingScanPhase.WalkToEntrance);
-            nextTickUtc = now.AddMilliseconds(800);
+            nextTickUtc = now.AddMilliseconds(700);
             return;
         }
 
@@ -162,22 +157,9 @@ public sealed unsafe class HousingScanService : IDisposable
             2 => "/li apt",
             _ => "/li home",
         };
-        var labelEn = Plugin.Config.PreferredEstateTarget switch
-        {
-            1 => "FC House",
-            2 => "Apartment",
-            _ => "Private House",
-        };
-        var labelPt = Plugin.Config.PreferredEstateTarget switch
-        {
-            1 => "Casa da FC",
-            2 => "Apartamento",
-            _ => "Casa Privada",
-        };
-
         ExecuteCommand(liCmd);
         commandIssued = true;
-        SetStatus($"Traveling to {labelEn} ({liCmd})...", $"Indo para {labelPt} ({liCmd})...");
+        SetStatus($"Executing {liCmd}...", $"Executando {liCmd}...");
         nextTickUtc = now.AddSeconds(2);
     }
 
@@ -197,11 +179,11 @@ public sealed unsafe class HousingScanService : IDisposable
         {
             if ((now - phaseEnteredUtc).TotalSeconds > 15)
             {
-                Stop("Could not find house/apartment entrance nearby.", "Não encontrei a entrada da casa/apartamento por perto.");
+                Stop("Could not find estate entrance nearby.", "Não encontrei a entrada da casa/apartamento por perto.");
                 return;
             }
             SetStatus("Looking for estate entrance...", "Procurando a entrada da casa/apartamento...");
-            nextTickUtc = now.AddMilliseconds(600);
+            nextTickUtc = now.AddMilliseconds(500);
             return;
         }
 
@@ -225,19 +207,12 @@ public sealed unsafe class HousingScanService : IDisposable
 
     private void TickEnterInterior(DateTime now)
     {
-        if (IsInsideHousingInterior())
+        if (IsInsideHousingInterior() || Plugin.Condition[ConditionFlag.BetweenAreas] || Plugin.Condition[ConditionFlag.BetweenAreas51])
         {
             EnterPhase(HousingScanPhase.WaitInteriorLoad);
             return;
         }
 
-        if (Plugin.Condition[ConditionFlag.BetweenAreas] || Plugin.Condition[ConditionFlag.BetweenAreas51])
-        {
-            EnterPhase(HousingScanPhase.WaitInteriorLoad);
-            return;
-        }
-
-        // Confirm "Enter estate?" SelectYesno
         if (TryGetReadyAddon("SelectYesno", out var yesno))
         {
             var vals = stackalloc AtkValue[1];
@@ -245,19 +220,18 @@ public sealed unsafe class HousingScanService : IDisposable
             vals[0].Int = 0; // Yes
             yesno->FireCallback(1, vals, true);
             SetStatus("Confirming entry...", "Confirmando entrada...");
-            nextTickUtc = now.AddMilliseconds(800);
+            nextTickUtc = now.AddMilliseconds(900);
             return;
         }
 
-        // For Apartments: SelectString ("Go to your apartment." is index 0)
         if (TryGetReadyAddon("SelectString", out var selStr))
         {
             var vals = stackalloc AtkValue[1];
             vals[0].Type = AtkValueType.Int;
-            vals[0].Int = 0;
+            vals[0].Int = 0; // "Go to your apartment."
             selStr->FireCallback(1, vals, true);
-            SetStatus("Entering your apartment...", "Entrando no seu apartamento...");
-            nextTickUtc = now.AddMilliseconds(800);
+            SetStatus("Selecting your apartment...", "Selecionando seu apartamento...");
+            nextTickUtc = now.AddMilliseconds(900);
             return;
         }
 
@@ -267,7 +241,7 @@ public sealed unsafe class HousingScanService : IDisposable
             if (ts != null)
             {
                 ts->InteractWithObject((GameObject*)entrance.Address);
-                SetStatus("Interacting with entrance...", "Abrindo a porta...");
+                SetStatus("Opening door...", "Abrindo a porta...");
                 nextTickUtc = now.AddMilliseconds(900);
                 return;
             }
@@ -281,8 +255,13 @@ public sealed unsafe class HousingScanService : IDisposable
 
     private void TickWaitInteriorLoad(DateTime now)
     {
-        if (Plugin.Condition[ConditionFlag.BetweenAreas] || Plugin.Condition[ConditionFlag.BetweenAreas51])
+        if (Plugin.Condition[ConditionFlag.BetweenAreas] || Plugin.Condition[ConditionFlag.BetweenAreas51] || !IsInsideHousingInterior())
         {
+            if ((now - phaseEnteredUtc).TotalSeconds > 20)
+            {
+                Stop("Timed out waiting to enter house.", "Tempo esgotado aguardando entrar na casa.");
+                return;
+            }
             SetStatus("Loading house interior...", "Carregando interior da casa...");
             nextTickUtc = now.AddMilliseconds(500);
             return;
@@ -299,38 +278,79 @@ public sealed unsafe class HousingScanService : IDisposable
 
     private void TickOpenHousingMenu(DateTime now)
     {
-        // Trigger Housing Goods / Storeroom menu so the server sends all HousingInteriorStoreroom & PlacedItems packets!
         if (!commandIssued)
         {
             try
             {
-                var am = ActionManager.Instance();
-                if (am != null)
-                {
-                    // GeneralAction 22 = Housing (opens Housing menu / loads storeroom containers)
-                    am->UseAction(ActionType.GeneralAction, 22);
-                }
+                var ui = UIModule.Instance();
+                if (ui != null)
+                    ui->ExecuteMainCommand(catalog.HousingMainCommandId);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Plugin.Log.Warning(ex, "[HousingFrenzy] ExecuteMainCommand(Housing) failed.");
+            }
 
             commandIssued = true;
-            SetStatus("Opening Housing Storeroom to load all furniture...", "Abrindo menu da casa para ler Storeroom e móveis...");
-            nextTickUtc = now.AddMilliseconds(1800);
+            SetStatus("Opening Housing menu to load Storeroom...", "Abrindo menu de Housing para carregar o Storeroom...");
+            nextTickUtc = now.AddMilliseconds(900);
             return;
         }
 
-        // If HousingGoods addon opened, close it cleanly after containers load
-        EnterPhase(HousingScanPhase.CaptureSnapshot);
+        // If HousingMenu opened, click "Indoor Furnishings" (button 0) to force server to send Storeroom + Placed containers!
+        if (TryGetReadyAddon("HousingMenu", out var hmAddon))
+        {
+            var vals = stackalloc AtkValue[1];
+            vals[0].Type = AtkValueType.Int;
+            vals[0].Int = 0; // Indoor Furnishings
+            hmAddon->FireCallback(1, vals, true);
+            EnterPhase(HousingScanPhase.WaitStoreroomLoad);
+            nextTickUtc = now.AddMilliseconds(1200);
+            return;
+        }
+
+        if (TryGetReadyAddon("HousingGoods", out _))
+        {
+            EnterPhase(HousingScanPhase.WaitStoreroomLoad);
+            nextTickUtc = now.AddMilliseconds(800);
+            return;
+        }
+
+        if ((now - phaseEnteredUtc).TotalSeconds > 5)
+            EnterPhase(HousingScanPhase.WaitStoreroomLoad);
+        else
+            nextTickUtc = now.AddMilliseconds(400);
     }
 
-    private void TickCaptureSnapshot(DateTime now)
+    private void TickWaitStoreroomLoad(DateTime now)
     {
-        // Force immediate snapshot of Storeroom + Placed Furniture!
+        // Wait until InventoryManager has loaded HousingInteriorStoreroom1 or HousingInteriorPlacedItems1 (up to 4s)
+        var im = InventoryManager.Instance();
+        var loaded = false;
+        if (im != null)
+        {
+            var s1 = im->GetInventoryContainer(InventoryType.HousingInteriorStoreroom1);
+            var p1 = im->GetInventoryContainer(InventoryType.HousingInteriorPlacedItems1);
+            loaded = (s1 != null && s1->IsLoaded) || (p1 != null && p1->IsLoaded);
+        }
+
+        if (loaded || (now - phaseEnteredUtc).TotalSeconds >= 4.0)
+        {
+            EnterPhase(HousingScanPhase.CaptureSnapshot);
+            return;
+        }
+
+        SetStatus("Waiting for Storeroom & Placed Furniture data...", "Aguardando dados do Storeroom e móveis...");
+        nextTickUtc = now.AddMilliseconds(400);
+    }
+
+    private void TickCaptureSnapshot()
+    {
         scanner.ForceHousingSnapshotNow();
 
-        // Close HousingGoods window if open so screen stays tidy
-        if (TryGetReadyAddon("HousingGoods", out var hg))
-            hg->Close(true);
+        // Cleanly close HousingGoods / HousingMenu windows
+        if (TryGetReadyAddon("HousingGoods", out var hg)) hg->Close(true);
+        if (TryGetReadyAddon("HousingMenu", out var hm)) hm->Close(true);
 
         Phase = HousingScanPhase.Done;
         SetStatus("House Storeroom & Placed Furniture scanned!", "Storeroom e móveis da casa verificados com sucesso!");
@@ -343,14 +363,12 @@ public sealed unsafe class HousingScanService : IDisposable
         entrance = null!;
         var player = Plugin.ObjectTable.LocalPlayer;
         if (player == null) return false;
-        var best = 35f;
+        var best = 40f;
         foreach (var obj in Plugin.ObjectTable)
         {
             if (obj == null) continue;
             var n = obj.Name.TextValue;
-            if (n.Equals("Entrance", StringComparison.OrdinalIgnoreCase)
-                || n.Contains("Apartment Building Entrance", StringComparison.OrdinalIgnoreCase)
-                || n.Contains("Entrance", StringComparison.OrdinalIgnoreCase))
+            if (n.Contains("Entrance", StringComparison.OrdinalIgnoreCase))
             {
                 var d = Vector3.Distance(player.Position, obj.Position);
                 if (d < best)
@@ -369,30 +387,11 @@ public sealed unsafe class HousingScanService : IDisposable
         return addon != null && addon->IsVisible && addon->UldManager.LoadedState == AtkLoadState.Loaded;
     }
 
-    private bool IsLifestreamBusy()
-    {
-        try { return lsIsBusy.InvokeFunc(); } catch { return false; }
-    }
-
-    private bool IsVnavReady()
-    {
-        try { return vnavIsReady.InvokeFunc(); } catch { return false; }
-    }
-
-    private bool IsVnavMoving()
-    {
-        try { return vnavPathIsRunning.InvokeFunc() || vnavPathfindInProgress.InvokeFunc(); } catch { return false; }
-    }
-
-    private void MoveTo(Vector3 pos)
-    {
-        try { vnavMoveTo.InvokeFunc(pos, false); } catch { }
-    }
-
-    private void StopVnav()
-    {
-        try { vnavStop.InvokeAction(); } catch { }
-    }
+    private bool IsLifestreamBusy() { try { return lsIsBusy.InvokeFunc(); } catch { return false; } }
+    private bool IsVnavReady() { try { return vnavIsReady.InvokeFunc(); } catch { return false; } }
+    private bool IsVnavMoving() { try { return vnavPathIsRunning.InvokeFunc() || vnavPathfindInProgress.InvokeFunc(); } catch { return false; } }
+    private void MoveTo(Vector3 pos) { try { vnavMoveTo.InvokeFunc(pos, false); } catch { } }
+    private void StopVnav() { try { vnavStop.InvokeAction(); } catch { } }
 
     private static void ExecuteCommand(string cmd)
     {

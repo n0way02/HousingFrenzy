@@ -45,9 +45,9 @@ public sealed class Plugin : IDalamudPlugin
 
         catalog = new LuminaItemCatalog();
         scanner = new InventoryScannerService();
-        housingScan = new HousingScanService(scanner);
+        housingScan = new HousingScanService(catalog, scanner);
         universalis = new UniversalisClient();
-        buyer = new AutoBuyerService(scanner);
+        buyer = new AutoBuyerService(catalog, scanner);
         mainWindow = new MainWindow(catalog, scanner, housingScan, universalis, buyer, Config);
 
         windowSystem.AddWindow(mainWindow);
