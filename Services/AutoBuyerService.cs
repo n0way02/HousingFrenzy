@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
-using System.Text.RegularExpressions;
+using System.Text;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Ipc;
 using FFXIVClientStructs.FFXIV.Client.Game;
@@ -10,6 +10,7 @@ using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Info;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using HousingFrenzy.Models;
 
@@ -43,11 +44,8 @@ public enum AutoBuyPhase
 ///    cycles SelectIconString shop categories if needed, matches exact ItemId in AddonShop (AtkValues[441 + i]),
 ///    and automatically buys the exact missing quantity!
 /// </summary>
-public sealed unsafe partial class AutoBuyerService : IDisposable
+public sealed unsafe class AutoBuyerService : IDisposable
 {
-    [GeneratedRegex(@"[^\d]")]
-    private static partial Regex DigitsOnlyRegex();
-
     private readonly LuminaItemCatalog catalog;
     private readonly InventoryScannerService scanner;
     private readonly ICallGateSubscriber<bool> lsIsBusy;
@@ -366,12 +364,13 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
             if (searchAddon->SearchTextInput != null)
             {
                 searchAddon->SearchTextInput->SetText(item.ResolvedName);
-                searchAddon->RunSearch(ignoreFilters: true);
+                if (!DispatchItemSearchQuery(rawAddon, item.ResolvedName))
+                    searchAddon->RunSearch(false);
             }
         }
         catch (Exception ex)
         {
-            Plugin.Log.Warning(ex, $"[HousingFrenzy] AddonItemSearch.RunSearch failed for {item.ResolvedName}");
+            Plugin.Log.Warning(ex, $"[HousingFrenzy] ItemSearch query failed for {item.ResolvedName}");
         }
 
         SetStatus($"Searching MB for {item.ResolvedName} (need {item.MissingQty})...",
@@ -380,12 +379,37 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
         nextTickUtc = now.AddMilliseconds(700);
     }
 
+    private static bool DispatchItemSearchQuery(AtkUnitBase* searchAddon, string query)
+    {
+        if (searchAddon == null || string.IsNullOrWhiteSpace(query)) return false;
+
+        var utf8 = Encoding.UTF8.GetBytes(query + "\0");
+        fixed (byte* strPtr = utf8)
+        {
+            var args = stackalloc AtkValue[8];
+            for (var i = 0; i < 8; i++)
+                args[i] = default;
+
+            args[0].Type = AtkValueType.Int;
+            args[0].Int = 9;
+            args[3].SetString(strPtr);
+            args[4].SetString(strPtr);
+            return searchAddon->FireCallback(8, args, true);
+        }
+    }
+
+    private static uint NormalizeBaseItemId(uint id) => id >= 1_000_000 ? id - 1_000_000 : id;
+
     private void TickSelectSearchRowOnMb(DateTime now)
     {
         var item = CurrentItem;
         if (item == null) { AdvanceItem(); return; }
 
-        if (IsAddonReady("ItemSearchResult"))
+        var proxy = InfoProxyItemSearch.Instance();
+        if (IsAddonReady("ItemSearchResult")
+            && proxy != null
+            && !proxy->WaitingForListings
+            && NormalizeBaseItemId(proxy->SearchItemId) == item.ItemId)
         {
             EnterPhase(AutoBuyPhase.BuyListingOnMb);
             return;
@@ -394,11 +418,12 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
         var agent = AgentItemSearch.Instance();
         if (agent != null && agent->ListingPageLoaded && agent->ListingPageItemCount > 0)
         {
+            var pageIds = agent->ListingPageItemIds;
+            var count = (int)Math.Min(agent->ListingPageItemCount, (uint)pageIds.Length);
             var matchedIndex = -1;
-            var count = Math.Min((int)agent->ListingPageItemCount, 100);
             for (var i = 0; i < count; i++)
             {
-                if (agent->ListingPageItems[i].ItemId == item.ItemId)
+                if (NormalizeBaseItemId(pageIds[i]) == item.ItemId)
                 {
                     matchedIndex = i;
                     break;
@@ -415,12 +440,12 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
                 searchAddon->FireCallback(2, vals, true);
 
                 EnterPhase(AutoBuyPhase.WaitMbResults);
-                nextTickUtc = now.AddMilliseconds(700);
+                nextTickUtc = now.AddMilliseconds(600);
                 return;
             }
         }
 
-        if ((now - phaseEnteredUtc).TotalSeconds > 6)
+        if ((now - phaseEnteredUtc).TotalSeconds > 8)
         {
             item.RunNote = "Not listed on this World's MB — skipped";
             Plugin.ChatGui.Print($"[HousingFrenzy] {item.ResolvedName} not found on this MB — skipping.");
@@ -436,18 +461,18 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
         var item = CurrentItem;
         if (item == null) { AdvanceItem(); return; }
 
-        if (TryGetReadyAddon("ItemSearchResult", out var rawRes))
+        var proxy = InfoProxyItemSearch.Instance();
+        if (IsAddonReady("ItemSearchResult")
+            && proxy != null
+            && !proxy->WaitingForListings
+            && NormalizeBaseItemId(proxy->SearchItemId) == item.ItemId)
         {
-            var res = (AddonItemSearchResult*)rawRes;
-            if (res->Results != null && res->Results->GetItemCount() > 0)
-            {
-                EnterPhase(AutoBuyPhase.BuyListingOnMb);
-                nextTickUtc = now.AddMilliseconds(250);
-                return;
-            }
+            EnterPhase(AutoBuyPhase.BuyListingOnMb);
+            nextTickUtc = now.AddMilliseconds(250);
+            return;
         }
 
-        if ((now - phaseEnteredUtc).TotalSeconds > 6)
+        if ((now - phaseEnteredUtc).TotalSeconds > 8)
         {
             item.RunNote = "No listings available — skipped";
             AdvanceItem();
@@ -477,14 +502,21 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
             return;
         }
 
-        if (!TryGetReadyAddon("ItemSearchResult", out var rawRes))
+        var proxy = InfoProxyItemSearch.Instance();
+        if (!TryGetReadyAddon("ItemSearchResult", out var rawRes) || proxy == null)
         {
             EnterPhase(AutoBuyPhase.SearchItemOnMb);
             return;
         }
 
-        var res = (AddonItemSearchResult*)rawRes;
-        if (res->Results == null || res->Results->GetItemCount() == 0)
+        if (proxy->WaitingForListings || NormalizeBaseItemId(proxy->SearchItemId) != item.ItemId)
+        {
+            nextTickUtc = now.AddMilliseconds(300);
+            return;
+        }
+
+        var count = (int)Math.Min(proxy->ListingCount, (uint)proxy->Listings.Length);
+        if (count <= 0)
         {
             item.RunNote = "Sold out on this World";
             AdvanceItem();
@@ -499,34 +531,29 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
             maxAllowedUnit = Math.Min(maxAllowedUnit, Math.Max(item.EstimatedUnitPrice + 500, spikeLimit));
         }
 
-        // Inspect REAL LIVE listings via AddonItemSearchResult node IDs (5 = Price, 6 = Qty, 3 = HQ)!
+        // Read REAL LIVE listings directly from InfoProxyItemSearch.Listings[]!
         var bestRow = -1;
-        var bestPrice = int.MaxValue;
-        var rowCount = res->Results->GetItemCount();
+        var bestUnitPrice = uint.MaxValue;
+        ulong bestTotalCost = 0;
 
-        for (var i = 0; i < rowCount; i++)
+        for (var i = 0; i < count; i++)
         {
-            var renderer = res->Results->GetItemRenderer(i);
-            if (renderer == null || renderer->ComponentNode == null || renderer->ComponentNode->Component == null)
+            var l = proxy->Listings[i];
+            if (l.IsMannequin || l.IsSellingAsSet || l.Quantity == 0 || l.UnitPrice == 0)
+                continue;
+            if (NormalizeBaseItemId(l.ItemId) != item.ItemId)
+                continue;
+            if (Plugin.Config.OnlyNqsOnMarketBoard && l.IsHqItem)
+                continue;
+            if (!Plugin.Config.AllowOversizedStacks && l.Quantity > item.MissingQty)
+                continue;
+            if (l.UnitPrice > (uint)maxAllowedUnit)
                 continue;
 
-            var comp = renderer->ComponentNode->Component;
-            var priceNode = comp->GetTextNodeById(5);
-            var qtyNode = comp->GetTextNodeById(6);
-            var hqNode = comp->GetImageNodeById(3);
-
-            var unitPrice = ParseNodeInt(priceNode);
-            var stackQty = Math.Max(1, ParseNodeInt(qtyNode));
-            var isHq = hqNode != null && hqNode->IsVisible();
-
-            if (unitPrice <= 0) continue;
-            if (Plugin.Config.OnlyNqsOnMarketBoard && isHq) continue;
-            if (!Plugin.Config.AllowOversizedStacks && stackQty > item.MissingQty) continue;
-            if (unitPrice > maxAllowedUnit) continue;
-
-            if (unitPrice < bestPrice)
+            if (l.UnitPrice < bestUnitPrice)
             {
-                bestPrice = unitPrice;
+                bestUnitPrice = l.UnitPrice;
+                bestTotalCost = (ulong)l.UnitPrice * l.Quantity + l.TotalTax;
                 bestRow = i;
             }
         }
@@ -539,7 +566,7 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
             return;
         }
 
-        if (InventoryScannerService.GetCurrentGil() < bestPrice)
+        if ((ulong)InventoryScannerService.GetCurrentGil() < bestTotalCost)
         {
             Stop("Not enough Gil to continue!", "Gil insuficiente para continuar!");
             return;
@@ -550,12 +577,12 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
         vals[0].Int = 2; // Buy listing callback
         vals[1].Type = AtkValueType.Int;
         vals[1].Int = bestRow;
-        rawRes->FireCallback(2, vals, false);
+        rawRes->FireCallback(2, vals, true);
 
-        SetStatus($"Buying {item.ResolvedName} @ {bestPrice:N0}g/ea (row #{bestRow + 1})...",
-                  $"Comprando {item.ResolvedName} por {bestPrice:N0}g/un (linha #{bestRow + 1})...");
+        SetStatus($"Buying {item.ResolvedName} @ {bestUnitPrice:N0}g/ea (total {bestTotalCost:N0}g)...",
+                  $"Comprando {item.ResolvedName} por {bestUnitPrice:N0}g/un (total {bestTotalCost:N0}g)...");
         EnterPhase(AutoBuyPhase.ConfirmYesno);
-        nextTickUtc = now.AddMilliseconds(400);
+        nextTickUtc = now.AddMilliseconds(450);
     }
 
     private void TickConfirmYesno(DateTime now)
@@ -783,15 +810,6 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
 
         // Shop closed -> re-open vendor
         EnterPhase(AutoBuyPhase.NpcNavigateToVendor);
-    }
-
-    private static int ParseNodeInt(AtkTextNode* node)
-    {
-        if (node == null) return 0;
-        var raw = node->NodeText.ToString();
-        if (string.IsNullOrWhiteSpace(raw)) return 0;
-        var digits = DigitsOnlyRegex().Replace(raw, string.Empty);
-        return int.TryParse(digits, out var v) ? v : 0;
     }
 
     private static bool FindNearestMarketBoard(out Dalamud.Game.ClientState.Objects.Types.IGameObject mb)
