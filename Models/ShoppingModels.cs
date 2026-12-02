@@ -1,0 +1,82 @@
+using System;
+using System.Collections.Generic;
+
+namespace HousingFrenzy.Models;
+
+public enum AcquisitionSource
+{
+    AlreadyOwned,
+    NpcVendor,
+    MarketBoard,
+    UntradableOrManual,
+    Unresolved,
+}
+
+public sealed class OwnershipBreakdown
+{
+    public int Inventory { get; set; }
+    public int Saddlebag { get; set; }
+    public int Retainers { get; set; }
+    public int HousingStoreroom { get; set; }
+    public int PlacedFurniture { get; set; }
+
+    public int GetEffectiveOwned(Configuration cfg)
+    {
+        var total = 0;
+        if (cfg.IncludeInventory) total += Inventory;
+        if (cfg.IncludeSaddlebag) total += Saddlebag;
+        if (cfg.IncludeRetainers) total += Retainers;
+        if (cfg.IncludeHousingStoreroom) total += HousingStoreroom;
+        if (cfg.IncludePlacedFurniture) total += PlacedFurniture;
+        return total;
+    }
+}
+
+public sealed class UniversalisListingInfo
+{
+    public string WorldName { get; init; } = string.Empty;
+    public int PricePerUnit { get; init; }
+    public int Quantity { get; init; }
+    public int Total { get; init; }
+    public bool IsHq { get; init; }
+}
+
+public sealed class UniversalisItemQuote
+{
+    public uint ItemId { get; init; }
+    public long LastUploadTimeMs { get; init; }
+    public List<UniversalisListingInfo> Listings { get; init; } = [];
+}
+
+public sealed class ShoppingListItem
+{
+    public string RawName { get; set; } = string.Empty;
+    public uint ItemId { get; set; }
+    public string ResolvedName { get; set; } = string.Empty;
+    public int RequiredQty { get; set; }
+    public bool IsMarketable { get; set; }
+    public bool IsNpcVendorItem { get; set; }
+    public int NpcUnitPrice { get; set; }
+    public string NpcVendorHint { get; set; } = string.Empty;
+
+    public OwnershipBreakdown Owned { get; set; } = new();
+    public int OwnedEffective { get; set; }
+    public int MissingQty => Math.Max(0, RequiredQty - OwnedEffective);
+
+    // Planned purchase info (populated by ShoppingPlannerService)
+    public AcquisitionSource PlannedSource { get; set; } = AcquisitionSource.Unresolved;
+    public string TargetWorld { get; set; } = string.Empty;
+    public int EstimatedUnitPrice { get; set; }
+    public long EstimatedTotalCost { get; set; }
+    public int HomeWorldUnitPrice { get; set; }
+    public bool PurchasedInRun { get; set; }
+    public string RunNote { get; set; } = string.Empty;
+}
+
+public sealed class WorldShoppingStop
+{
+    public string WorldName { get; init; } = string.Empty;
+    public bool IsNpcStop { get; init; }
+    public List<ShoppingListItem> Items { get; init; } = [];
+    public long EstimatedCost { get; set; }
+}

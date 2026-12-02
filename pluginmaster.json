@@ -1,0 +1,27 @@
+[
+  {
+    "Author": "n0way02",
+    "Name": "HousingFrenzy",
+    "InternalName": "HousingFrenzy",
+    "AssemblyVersion": "1.0.0.0",
+    "Punchline": "Smart Housing & Item Shopping List — scans Inventory, Retainers, Storeroom & Placed Furniture, compares NPC vs Universalis & auto-buys!",
+    "Description": "Import any item list (.txt, Clipboard, or MakePlace .json), automatically check what you already own across Inventory, Saddlebag, Retainers, Housing Storeroom, and optionally Placed Furniture (native + Allagan Tools IPC), compare NPC Gil prices against Universalis across your Data Center, and auto-buy everything via Lifestream World Travel + vnavmesh! Bilingual EN / PT-BR UI.",
+    "Changelog": "v1.0.0.0: Initial release of HousingFrenzy! Import .txt / Clipboard / MakePlace .json lists, scan Inventory + Saddlebag + Retainers + Storeroom + optional Placed Furniture (native + Allagan Tools IPC), compare NPC Gil prices vs Universalis DC-wide prices, and Auto-Buy with Lifestream World Travel + vnavmesh + live price-cap safety!",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "RepoUrl": "https://github.com/n0way02/HousingFrenzy",
+    "DownloadLinkInstall": "https://n0wayplugins.discloud.app/download/HousingFrenzy",
+    "DownloadLinkTesting": "https://n0wayplugins.discloud.app/download/HousingFrenzy",
+    "DownloadLinkUpdate": "https://n0wayplugins.discloud.app/download/HousingFrenzy",
+    "IconUrl": "https://raw.githubusercontent.com/n0way02/HousingFrenzy/main/images/icon.png",
+    "Tags": [
+      "Housing",
+      "Shopping",
+      "Market Board",
+      "Universalis",
+      "MakePlace",
+      "Automation",
+      "QoL"
+    ]
+  }
+]

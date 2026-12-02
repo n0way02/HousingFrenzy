@@ -1,0 +1,50 @@
+using System;
+using System.Collections.Generic;
+using Dalamud.Configuration;
+
+namespace HousingFrenzy;
+
+[Serializable]
+public sealed class Configuration : IPluginConfiguration
+{
+    public int Version { get; set; } = 1;
+
+    /// <summary>"en" (default) or "pt".</summary>
+    public string Language { get; set; } = "en";
+
+    /// <summary>Last imported .txt/.json file path for quick reload.</summary>
+    public string LastFilePath { get; set; } = string.Empty;
+
+    // ── Ownership Scan Toggles ──
+    public bool IncludeInventory { get; set; } = true;
+    public bool IncludeSaddlebag { get; set; } = true;
+    public bool IncludeRetainers { get; set; } = true;
+    public bool IncludeHousingStoreroom { get; set; } = true;
+
+    /// <summary>User-requested toggle: whether currently placed furniture in the house counts as "already owned".</summary>
+    public bool IncludePlacedFurniture { get; set; } = false;
+
+    // ── Pricing & World Travel Preferences ──
+    public bool PreferNpcWhenCheaper { get; set; } = true;
+    public bool AllowWorldTravel { get; set; } = true;
+    public int MinSavingsToTravelGil { get; set; } = 3000;
+    public int MaxPriceSpikePercent { get; set; } = 25;
+    public int MaxSingleItemGilCap { get; set; } = 500_000;
+    public bool AllowOversizedStacks { get; set; } = false;
+    public bool OnlyNqsOnMarketBoard { get; set; } = false;
+
+    /// <summary>Preferred city hub for Market Board visits: 0 = Limsa, 1 = Gridania, 2 = Ul'dah.</summary>
+    public int PreferredMarketCity { get; set; } = 0;
+
+    /// <summary>
+    /// Built-in local cache of Retainer / Storeroom / Placed Furniture counts (updated automatically
+    /// whenever the user opens a retainer or enters their house, as a fallback if Allagan Tools isn't installed).
+    /// Keyed by ContentId -> SourceKey ("retainer:<id>" / "storeroom" / "placed") -> ItemId -> Count.
+    /// </summary>
+    public Dictionary<ulong, Dictionary<string, Dictionary<uint, int>>> LocalSnapshotCache { get; set; } = new();
+
+    public void Save()
+    {
+        Plugin.PluginInterface.SavePluginConfig(this);
+    }
+}
