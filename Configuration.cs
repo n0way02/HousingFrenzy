@@ -26,6 +26,7 @@ public sealed class Configuration : IPluginConfiguration
 
     // ── Pricing & World Travel Preferences ──
     public bool PreferNpcWhenCheaper { get; set; } = true;
+    public bool BuyMarketBoardFirst { get; set; } = false;
     public bool AllowWorldTravel { get; set; } = true;
     public int MinSavingsToTravelGil { get; set; } = 3000;
     public int MaxPriceSpikePercent { get; set; } = 25;

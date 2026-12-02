@@ -133,18 +133,22 @@ public static class ShoppingPlannerService
         }
 
         var stops = new List<WorldShoppingStop>();
+        WorldShoppingStop? npcStop = null;
 
-        // Stop 0: NPC Vendor items (can be bought right at Housing Merchant / City Vendor)
         if (npcItems.Count > 0)
         {
-            stops.Add(new WorldShoppingStop
+            npcStop = new WorldShoppingStop
             {
                 WorldName = string.IsNullOrWhiteSpace(homeWorldName) ? "NPC Vendor" : $"{homeWorldName} (NPC)",
                 IsNpcStop = true,
                 Items = npcItems,
                 EstimatedCost = npcItems.Sum(i => i.EstimatedTotalCost),
-            });
+            };
         }
+
+        // Order: NPC first (default) OR Market Board first (when cfg.BuyMarketBoardFirst is enabled!)
+        if (!cfg.BuyMarketBoardFirst && npcStop != null)
+            stops.Add(npcStop);
 
         // Home World MB stop first (no World Travel needed!)
         if (!string.IsNullOrWhiteSpace(homeWorldName) && mbByWorld.Remove(homeWorldName, out var homeMbItems))
@@ -169,6 +173,9 @@ public static class ShoppingPlannerService
                 EstimatedCost = list.Sum(i => i.EstimatedTotalCost),
             });
         }
+
+        if (cfg.BuyMarketBoardFirst && npcStop != null)
+            stops.Add(npcStop);
 
         return stops;
     }

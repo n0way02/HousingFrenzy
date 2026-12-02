@@ -69,8 +69,7 @@ public sealed class LuminaItemCatalog
                     var name = r.Singular.ExtractText();
                     if (string.IsNullOrWhiteSpace(name)) continue;
                     if (name.Contains("Housing Merchant", StringComparison.OrdinalIgnoreCase)
-                        || name.Contains("Material Supplier", StringComparison.OrdinalIgnoreCase)
-                        || name.Contains("Junkmonger", StringComparison.OrdinalIgnoreCase))
+                        || name.Contains("Material Supplier", StringComparison.OrdinalIgnoreCase))
                     {
                         merchantNpcIds[r.RowId] = name;
                     }
@@ -171,14 +170,27 @@ public sealed class LuminaItemCatalog
         return true;
     }
 
-    public bool TryResolveByName(string rawName, out CatalogItemInfo info)
+    public bool TryResolveByName(string rawName, out CatalogItemInfo info, bool preferDye = false)
     {
         EnsureInitialized();
         var norm = NormalizeName(rawName);
+
+        if (preferDye)
+        {
+            if (byNormalizedName.TryGetValue(norm + " Dye", out info!)) return true;
+            if (byNormalizedName.TryGetValue("General-purpose " + norm + " Dye", out info!)) return true;
+        }
+
         if (byNormalizedName.TryGetValue(norm, out info!))
             return true;
 
-        // Try stripping trailing "(HQ)" or dye annotations like "(Pure White)"
+        // Fallback for dye color names even without a "Dyes" section header (e.g. "Soot Black" -> "Soot Black Dye")
+        if (byNormalizedName.TryGetValue(norm + " Dye", out info!))
+            return true;
+        if (byNormalizedName.TryGetValue("General-purpose " + norm + " Dye", out info!))
+            return true;
+
+        // Try stripping trailing "(HQ)" or dye annotations like "(Soot Black)"
         var parenIdx = norm.IndexOf('(');
         if (parenIdx > 2)
         {

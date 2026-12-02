@@ -817,6 +817,10 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
     private static bool FindNearbyHousingVendor(out Dalamud.Game.ClientState.Objects.Types.IGameObject vendor)
     {
         vendor = null!;
+        // Ignore indoor house servants/junkmongers — always use the real outdoor Housing Merchant!
+        var hm = HousingManager.Instance();
+        if (hm != null && hm->IsInside()) return false;
+
         var player = Plugin.ObjectTable.LocalPlayer;
         if (player == null) return false;
         var bestDist = 140f;
@@ -825,8 +829,7 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
             if (obj == null) continue;
             var n = obj.Name.TextValue;
             if (n.Contains("Housing Merchant", StringComparison.OrdinalIgnoreCase)
-                || n.Contains("Material Supplier", StringComparison.OrdinalIgnoreCase)
-                || n.Contains("Junkmonger", StringComparison.OrdinalIgnoreCase))
+                || n.Contains("Material Supplier", StringComparison.OrdinalIgnoreCase))
             {
                 var d = Vector3.Distance(player.Position, obj.Position);
                 if (d < bestDist)

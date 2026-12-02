@@ -33,7 +33,6 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WindowSystem windowSystem = new("HousingFrenzy");
     private readonly LuminaItemCatalog catalog;
     private readonly InventoryScannerService scanner;
-    private readonly HousingScanService housingScan;
     private readonly UniversalisClient universalis;
     private readonly AutoBuyerService buyer;
     private readonly MainWindow mainWindow;
@@ -45,10 +44,9 @@ public sealed class Plugin : IDalamudPlugin
 
         catalog = new LuminaItemCatalog();
         scanner = new InventoryScannerService();
-        housingScan = new HousingScanService(catalog, scanner);
         universalis = new UniversalisClient();
         buyer = new AutoBuyerService(catalog, scanner);
-        mainWindow = new MainWindow(catalog, scanner, housingScan, universalis, buyer, Config);
+        mainWindow = new MainWindow(catalog, scanner, universalis, buyer, Config);
 
         windowSystem.AddWindow(mainWindow);
 
@@ -76,7 +74,6 @@ public sealed class Plugin : IDalamudPlugin
     private void OnFrameworkUpdate(IFramework framework)
     {
         scanner.TickAutoSnapshot();
-        housingScan.Update();
         buyer.Update();
     }
 
@@ -92,7 +89,6 @@ public sealed class Plugin : IDalamudPlugin
 
         windowSystem.RemoveAllWindows();
         mainWindow.Dispose();
-        housingScan.Dispose();
         buyer.Dispose();
         universalis.Dispose();
         Config.Save();

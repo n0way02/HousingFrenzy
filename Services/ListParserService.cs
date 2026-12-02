@@ -127,12 +127,35 @@ public static partial class ListParserService
     {
         var items = new List<ShoppingListItem>();
         var lines = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        var inDyeSection = false;
+        var ignoreRest = false;
 
         foreach (var rawLine in lines)
         {
             var line = rawLine.Trim();
             if (string.IsNullOrWhiteSpace(line)) continue;
-            if (line.StartsWith('#') || line.StartsWith("//") || line.StartsWith("===")) continue;
+            if (line.StartsWith('#') || line.StartsWith("//") || line.StartsWith("===") || line.StartsWith("---")) continue;
+
+            // Detect MakePlace .list.txt section headers!
+            if (line.Equals("Furniture", StringComparison.OrdinalIgnoreCase)
+                || line.Equals("Fixtures", StringComparison.OrdinalIgnoreCase))
+            {
+                inDyeSection = false;
+                continue;
+            }
+            if (line.Equals("Dyes", StringComparison.OrdinalIgnoreCase)
+                || line.Equals("Dye", StringComparison.OrdinalIgnoreCase))
+            {
+                inDyeSection = true;
+                continue;
+            }
+            if (line.Contains("With Dye", StringComparison.OrdinalIgnoreCase))
+            {
+                // MakePlace appends a duplicate "Furniture (With Dye)" section at the end — ignore everything below!
+                ignoreRest = true;
+                continue;
+            }
+            if (ignoreRest) continue;
 
             // Strip leading markdown bullets ("- ", "* ", "• ")
             if (line.Length > 2 && (line[0] is '-' or '*' or '•') && char.IsWhiteSpace(line[1]))
@@ -170,7 +193,7 @@ public static partial class ListParserService
 
             if (string.IsNullOrWhiteSpace(name) || qty <= 0) continue;
 
-            if (catalog.TryResolveByName(name, out var info))
+            if (catalog.TryResolveByName(name, out var info, preferDye: inDyeSection))
                 items.Add(BuildItem(name, qty, info));
             else
                 items.Add(BuildUnresolved(name, qty));

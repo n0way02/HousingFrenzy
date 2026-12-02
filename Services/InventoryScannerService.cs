@@ -77,7 +77,8 @@ public sealed unsafe class InventoryScannerService
         p => p.IsLoaded && string.Equals(p.InternalName, "InventoryTools", StringComparison.OrdinalIgnoreCase));
 
     public int CachedRetainerCount { get; private set; }
-    public bool HasHousingSnapshot { get; private set; }
+    public int SavedHousesCount { get; private set; }
+    public bool HasHousingSnapshot => SavedHousesCount > 0;
 
     public InventoryScannerService()
     {
@@ -140,20 +141,49 @@ public sealed unsafe class InventoryScannerService
             Plugin.Config.Save();
     }
 
-    public void ForceHousingSnapshotNow()
+    /// <summary>
+    /// Manually captures the currently loaded House/Apartment Storeroom and Placed Furniture
+    /// keyed by unique HouseId so players with multiple houses/apartments accumulate all of them!
+    /// </summary>
+    public (bool Success, int StoreroomTotal, int PlacedTotal) CaptureCurrentHouseManual()
+    {
+        if (!Plugin.ClientState.IsLoggedIn) return (false, 0, 0);
+        var cid = Plugin.PlayerState.ContentId;
+        if (cid == 0) return (false, 0, 0);
+
+        var im = InventoryManager.Instance();
+        if (im == null) return (false, 0, 0);
+
+        var hm = HousingManager.Instance();
+        var houseId = hm != null ? hm->GetCurrentHouseId().Id : 0UL;
+        var keyPrefix = houseId != 0 ? $"house:{houseId}" : $"house:terr:{Plugin.ClientState.TerritoryType}";
+
+        var storeroomCounts = ReadContainers(im, StoreroomTypes);
+        var placedCounts = ReadContainers(im, PlacedFurnitureTypes);
+
+        if (storeroomCounts.Count > 0)
+            UpsertSnapshot(cid, $"{keyPrefix}:storeroom", storeroomCounts);
+        if (placedCounts.Count > 0)
+            UpsertSnapshot(cid, $"{keyPrefix}:placed", placedCounts);
+
+        UpdateCacheStats(cid);
+        Plugin.Config.Save();
+
+        return (storeroomCounts.Count > 0 || placedCounts.Count > 0,
+                storeroomCounts.Values.Sum(),
+                placedCounts.Values.Sum());
+    }
+
+    public void ClearHouseSnapshots()
     {
         if (!Plugin.ClientState.IsLoggedIn) return;
         var cid = Plugin.PlayerState.ContentId;
-        if (cid == 0) return;
+        if (cid == 0 || !Plugin.Config.LocalSnapshotCache.TryGetValue(cid, out var charCache)) return;
 
-        var im = InventoryManager.Instance();
-        if (im == null) return;
-
-        var storeroomCounts = ReadContainers(im, StoreroomTypes);
-        UpsertSnapshot(cid, "storeroom", storeroomCounts);
-
-        var placedCounts = ReadContainers(im, PlacedFurnitureTypes);
-        UpsertSnapshot(cid, "placed", placedCounts);
+        var keys = charCache.Keys
+            .Where(k => k == "storeroom" || k == "placed" || k.StartsWith("house:", StringComparison.Ordinal))
+            .ToList();
+        foreach (var k in keys) charCache.Remove(k);
 
         UpdateCacheStats(cid);
         Plugin.Config.Save();
@@ -170,8 +200,8 @@ public sealed unsafe class InventoryScannerService
         var livePlaced = im != null ? ReadContainers(im, PlacedFurnitureTypes) : new Dictionary<uint, int>();
 
         var cachedRetainers = new Dictionary<uint, int>();
-        Dictionary<uint, int>? cachedStoreroom = null;
-        Dictionary<uint, int>? cachedPlaced = null;
+        var cachedStoreroom = new Dictionary<uint, int>();
+        var cachedPlaced = new Dictionary<uint, int>();
 
         if (cid != 0 && Plugin.Config.LocalSnapshotCache.TryGetValue(cid, out var charCache))
         {
@@ -182,13 +212,15 @@ public sealed unsafe class InventoryScannerService
                     foreach (var (id, qty) in dict)
                         cachedRetainers[id] = cachedRetainers.TryGetValue(id, out var prev) ? prev + qty : qty;
                 }
-                else if (key == "storeroom")
+                else if (key == "storeroom" || key.EndsWith(":storeroom", StringComparison.Ordinal))
                 {
-                    cachedStoreroom = dict;
+                    foreach (var (id, qty) in dict)
+                        cachedStoreroom[id] = cachedStoreroom.TryGetValue(id, out var prev) ? prev + qty : qty;
                 }
-                else if (key == "placed")
+                else if (key == "placed" || key.EndsWith(":placed", StringComparison.Ordinal))
                 {
-                    cachedPlaced = dict;
+                    foreach (var (id, qty) in dict)
+                        cachedPlaced[id] = cachedPlaced.TryGetValue(id, out var prev) ? prev + qty : qty;
                 }
             }
         }
@@ -213,12 +245,8 @@ public sealed unsafe class InventoryScannerService
                 Inventory = invMap.GetValueOrDefault(id),
                 Saddlebag = saddleMap.GetValueOrDefault(id),
                 Retainers = cachedRetainers.GetValueOrDefault(id),
-                HousingStoreroom = liveStoreroom.Count > 0
-                    ? liveStoreroom.GetValueOrDefault(id)
-                    : (cachedStoreroom?.GetValueOrDefault(id) ?? 0),
-                PlacedFurniture = livePlaced.Count > 0
-                    ? livePlaced.GetValueOrDefault(id)
-                    : (cachedPlaced?.GetValueOrDefault(id) ?? 0),
+                HousingStoreroom = Math.Max(liveStoreroom.GetValueOrDefault(id), cachedStoreroom.GetValueOrDefault(id)),
+                PlacedFurniture = Math.Max(livePlaced.GetValueOrDefault(id), cachedPlaced.GetValueOrDefault(id)),
             };
 
             // Enhance with Allagan Tools IPC when available (reads ALL retainers + storeroom + placed from any zone!)
@@ -293,12 +321,22 @@ public sealed unsafe class InventoryScannerService
         if (cid == 0 || !Plugin.Config.LocalSnapshotCache.TryGetValue(cid, out var charCache))
         {
             CachedRetainerCount = 0;
-            HasHousingSnapshot = false;
+            SavedHousesCount = 0;
             return;
         }
 
         CachedRetainerCount = charCache.Keys.Count(k => k.StartsWith("retainer:", StringComparison.Ordinal));
-        HasHousingSnapshot = charCache.ContainsKey("storeroom") || charCache.ContainsKey("placed");
+        var housePrefixes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var k in charCache.Keys)
+        {
+            if (k == "storeroom" || k == "placed") housePrefixes.Add("default");
+            else if (k.StartsWith("house:", StringComparison.Ordinal))
+            {
+                var lastColon = k.LastIndexOf(':');
+                housePrefixes.Add(lastColon > 0 ? k[..lastColon] : k);
+            }
+        }
+        SavedHousesCount = housePrefixes.Count;
     }
 
     public static int GetFreeInventorySlots()
