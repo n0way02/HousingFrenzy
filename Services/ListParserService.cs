@@ -190,6 +190,7 @@ public static partial class ListParserService
         IsMarketable = info.IsMarketable,
         IsNpcVendorItem = info.IsSoldByGilNpc,
         NpcUnitPrice = info.NpcGilPrice,
+        MaxStackSize = info.MaxStackSize,
         NpcVendorHint = info.NpcHint,
     };
 

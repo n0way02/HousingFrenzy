@@ -297,22 +297,34 @@ public sealed unsafe class HousingScanService : IDisposable
             return;
         }
 
-        // If HousingMenu opened, click "Indoor Furnishings" (button 0) to force server to send Storeroom + Placed containers!
+        // If HousingMenu opened, click "Indoor Furnishings" (button 0) to open HousingGoods
         if (TryGetReadyAddon("HousingMenu", out var hmAddon))
         {
             var vals = stackalloc AtkValue[1];
             vals[0].Type = AtkValueType.Int;
             vals[0].Int = 0; // Indoor Furnishings
             hmAddon->FireCallback(1, vals, true);
-            EnterPhase(HousingScanPhase.WaitStoreroomLoad);
-            nextTickUtc = now.AddMilliseconds(1200);
+            SetStatus("Opening Indoor Furnishings...", "Abrindo Indoor Furnishings...");
+            nextTickUtc = now.AddMilliseconds(1000);
             return;
         }
 
-        if (TryGetReadyAddon("HousingGoods", out _))
+        if (TryGetReadyAddon("HousingGoods", out var goodsAddon))
         {
+            // Click the Storeroom tab in HousingGoods so the server sends HousingInteriorStoreroom1..8!
+            try
+            {
+                var vals = stackalloc AtkValue[2];
+                vals[0].Type = AtkValueType.Int;
+                vals[0].Int = 1; // Switch view mode
+                vals[1].Type = AtkValueType.Int;
+                vals[1].Int = 1; // Storeroom tab (right yellow cart button)
+                goodsAddon->FireCallback(2, vals, true);
+            }
+            catch { }
+
             EnterPhase(HousingScanPhase.WaitStoreroomLoad);
-            nextTickUtc = now.AddMilliseconds(800);
+            nextTickUtc = now.AddMilliseconds(1400);
             return;
         }
 

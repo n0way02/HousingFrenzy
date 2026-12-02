@@ -11,6 +11,7 @@ public sealed record CatalogItemInfo(
     bool IsMarketable,
     bool IsSoldByGilNpc,
     int NpcGilPrice,
+    int MaxStackSize,
     string NpcHint);
 
 public sealed record ResidentialNpcPos(uint TerritoryId, string NpcName, Vector3 Position);
@@ -130,11 +131,12 @@ public sealed class LuminaItemCatalog
             var isMarketable = item.ItemSearchCategory.RowId != 0 && !item.IsUntradable;
             var soldByNpc = gilShopItemIds.Contains(item.RowId) && item.PriceMid > 0;
             var npcPrice = soldByNpc ? (int)item.PriceMid : 0;
+            var maxStack = Math.Max(1, (int)item.StackSize);
             var npcHint = soldByNpc
                 ? (item.ItemUICategory.RowId is >= 57 and <= 82 ? "Housing Merchant / Material Supplier" : "Gil Shop NPC")
                 : string.Empty;
 
-            var info = new CatalogItemInfo(item.RowId, name, isMarketable, soldByNpc, npcPrice, npcHint);
+            var info = new CatalogItemInfo(item.RowId, name, isMarketable, soldByNpc, npcPrice, maxStack, npcHint);
             byId[item.RowId] = info;
 
             var norm = NormalizeName(name);

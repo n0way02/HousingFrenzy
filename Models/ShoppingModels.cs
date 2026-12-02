@@ -57,6 +57,7 @@ public sealed class ShoppingListItem
     public bool IsMarketable { get; set; }
     public bool IsNpcVendorItem { get; set; }
     public int NpcUnitPrice { get; set; }
+    public int MaxStackSize { get; set; } = 1;
     public string NpcVendorHint { get; set; } = string.Empty;
 
     public OwnershipBreakdown Owned { get; set; } = new();

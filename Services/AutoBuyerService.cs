@@ -550,7 +550,7 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
         vals[0].Int = 2; // Buy listing callback
         vals[1].Type = AtkValueType.Int;
         vals[1].Int = bestRow;
-        rawRes->FireCallback(2, vals, true);
+        rawRes->FireCallback(2, vals, false);
 
         SetStatus($"Buying {item.ResolvedName} @ {bestPrice:N0}g/ea (row #{bestRow + 1})...",
                   $"Comprando {item.ResolvedName} por {bestPrice:N0}g/un (linha #{bestRow + 1})...");
@@ -673,15 +673,15 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
 
     private void TickNpcBuyFromShop(DateTime now)
     {
-        var item = CurrentItem;
-        if (item == null) { AdvanceStop(); return; }
+        var stop = CurrentStop;
+        if (stop == null) { AdvanceStop(); return; }
 
-        scanner.RefreshOwnership([item]);
-        if (item.MissingQty <= 0)
+        // Refresh ownership for ALL remaining NPC items in this stop
+        scanner.RefreshOwnership(stop.Items);
+        var anyMissing = stop.Items.Any(i => i.MissingQty > 0 && string.IsNullOrEmpty(i.RunNote));
+        if (!anyMissing)
         {
-            item.PurchasedInRun = true;
-            item.RunNote = "Bought from NPC!";
-            AdvanceItem();
+            AdvanceStop();
             return;
         }
 
@@ -691,37 +691,73 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
             return;
         }
 
-        // If SelectIconString shop category menu is open, select the next category tab to check!
-        if (TryGetReadyAddon("SelectIconString", out var iconStr))
+        // If SelectIconString shop category menu is open, read REAL EntryCount and pick next valid category (skipping last "Cancel" row!)
+        if (TryGetReadyAddon("SelectIconString", out var rawIconStr))
         {
+            var iconStr = (AddonSelectIconString*)rawIconStr;
+            var entryCount = iconStr->PopupMenu.PopupMenu.EntryCount;
+            var maxCategory = Math.Max(0, entryCount - 1); // Last entry is typically Cancel
+
+            if (npcCategoryAttemptIndex >= maxCategory)
+            {
+                // Checked all categories of this NPC — mark remaining items skipped and move to MB stops
+                rawIconStr->Close(true);
+                foreach (var rem in stop.Items.Where(i => i.MissingQty > 0))
+                    rem.RunNote = "Not sold by this NPC";
+                AdvanceStop();
+                return;
+            }
+
             var vals = stackalloc AtkValue[1];
             vals[0].Type = AtkValueType.Int;
             vals[0].Int = npcCategoryAttemptIndex;
-            iconStr->FireCallback(1, vals, true);
-            SetStatus($"Opening NPC shop category #{npcCategoryAttemptIndex + 1} for {item.ResolvedName}...",
-                      $"Abrindo categoria #{npcCategoryAttemptIndex + 1} do NPC para {item.ResolvedName}...");
-            nextTickUtc = now.AddMilliseconds(800);
+            rawIconStr->FireCallback(1, vals, true);
+            SetStatus($"Checking NPC category #{npcCategoryAttemptIndex + 1}/{maxCategory}...",
+                      $"Verificando categoria #{npcCategoryAttemptIndex + 1}/{maxCategory} do NPC...");
+            nextTickUtc = now.AddMilliseconds(900);
             return;
         }
 
-        // REAL ECommons-verified AddonShop item scan & buy!
-        // AtkValues[2].UInt = NumEntries; AtkValues[441 + i].UInt = ItemId; FireCallback(0, i, amount)
+        // REAL ECommons-verified AddonShop item scan & buy (with strict bounds check + MaxStackSize clamp to prevent crashes!)
         if (TryGetReadyAddon("Shop", out var shopAddon))
         {
-            var numEntries = (int)Math.Min(shopAddon->AtkValues[2].UInt, 100u);
+            if (shopAddon->AtkValues == null || shopAddon->AtkValuesCount <= 441)
+            {
+                nextTickUtc = now.AddMilliseconds(350);
+                return;
+            }
+
+            var maxSafeEntries = (int)Math.Min(shopAddon->AtkValuesCount - 441, 100);
+            var numEntries = (int)Math.Min(shopAddon->AtkValues[2].UInt, (uint)maxSafeEntries);
+
+            // Scan for ANY missing NPC item in this open shop tab (buys everything in this tab without reopening!)
+            ShoppingListItem? matchedItem = null;
             var matchedSlot = -1;
             for (var i = 0; i < numEntries; i++)
             {
-                if (shopAddon->AtkValues[441 + i].UInt == item.ItemId)
+                var shopItemId = shopAddon->AtkValues[441 + i].UInt;
+                if (shopItemId == 0) continue;
+                var candidate = stop.Items.FirstOrDefault(x => x.ItemId == shopItemId && x.MissingQty > 0 && string.IsNullOrEmpty(x.RunNote));
+                if (candidate != null)
                 {
+                    matchedItem = candidate;
                     matchedSlot = i;
                     break;
                 }
             }
 
-            if (matchedSlot >= 0)
+            if (matchedItem != null && matchedSlot >= 0)
             {
-                var buyQty = Math.Clamp(item.MissingQty, 1, 99);
+                // CRITICAL: Furniture has StackSize == 1! Passing qty > MaxStackSize crashes AddonShop!
+                var maxPerBuy = Math.Clamp(matchedItem.MaxStackSize, 1, 99);
+                var buyQty = Math.Clamp(matchedItem.MissingQty, 1, maxPerBuy);
+
+                if (InventoryScannerService.GetCurrentGil() < matchedItem.NpcUnitPrice * buyQty)
+                {
+                    Stop("Not enough Gil to continue!", "Gil insuficiente para continuar!");
+                    return;
+                }
+
                 var vals = stackalloc AtkValue[3];
                 vals[0].Type = AtkValueType.Int;
                 vals[0].Int = 0;
@@ -729,26 +765,19 @@ public sealed unsafe partial class AutoBuyerService : IDisposable
                 vals[1].Int = matchedSlot;
                 vals[2].Type = AtkValueType.Int;
                 vals[2].Int = buyQty;
-                shopAddon->FireCallback(3, vals, true);
+                shopAddon->FireCallback(3, vals, false);
 
-                SetStatus($"Buying {buyQty}x {item.ResolvedName} from NPC...",
-                          $"Comprando {buyQty}x {item.ResolvedName} no NPC...");
+                SetStatus($"Buying {buyQty}x {matchedItem.ResolvedName} ({matchedItem.MissingQty} left)...",
+                          $"Comprando {buyQty}x {matchedItem.ResolvedName} (faltam {matchedItem.MissingQty})...");
                 EnterPhase(AutoBuyPhase.ConfirmYesno);
-                nextTickUtc = now.AddMilliseconds(400);
+                nextTickUtc = now.AddMilliseconds(450);
                 return;
             }
 
-            // Item isn't in this shop tab -> close Shop and try next SelectIconString category (up to 8 categories)!
+            // No remaining needed item in this shop tab -> close Shop and try next SelectIconString category!
             shopAddon->Close(true);
             npcCategoryAttemptIndex++;
-            if (npcCategoryAttemptIndex >= 8)
-            {
-                item.RunNote = "Not sold by this NPC — skipped";
-                Plugin.ChatGui.Print($"[HousingFrenzy] {item.ResolvedName} is sold by a specialty NPC (not this Housing Merchant) — skipping.");
-                AdvanceItem();
-                return;
-            }
-            nextTickUtc = now.AddMilliseconds(600);
+            nextTickUtc = now.AddMilliseconds(700);
             return;
         }
 
