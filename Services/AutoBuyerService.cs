@@ -45,6 +45,16 @@ public sealed unsafe class AutoBuyerService : IDisposable
         ("Ul'dah",        130, "Ul'dah",        new(-151.0f, 4.0f, -94.0f)),
     ];
 
+    // Residential districts with central Housing Merchant + Market Board plazas
+    private static readonly (string Name, uint TerritoryId, string LiCommand, Vector3 MerchantPos)[] ResidentialHubs =
+    [
+        ("Mist",          339, "/li tp Mist",              new(105.0f, 19.6f, 108.0f)),
+        ("Lavender Beds", 340, "/li tp The Lavender Beds", new(51.0f,  5.0f,  -40.0f)),
+        ("The Goblet",    341, "/li tp The Goblet",        new(6.0f,  -2.0f,   56.0f)),
+        ("Shirogane",     641, "/li tp Shirogane",         new(212.0f, 10.0f, 160.0f)),
+        ("Empyreum",      979, "/li tp Empyreum",          new(60.0f, -12.0f, -18.0f)),
+    ];
+
     private readonly InventoryScannerService scanner;
     private readonly ICallGateSubscriber<bool> lsIsBusy;
     private readonly ICallGateSubscriber<bool> vnavIsReady;
@@ -528,6 +538,24 @@ public sealed unsafe class AutoBuyerService : IDisposable
             return;
         }
 
+        if (Plugin.Condition[ConditionFlag.BetweenAreas] || Plugin.Condition[ConditionFlag.BetweenAreas51] || IsLifestreamBusy())
+        {
+            SetStatus("Traveling to residential Housing Merchant...", "Indo até o Housing Merchant na área residencial...");
+            nextTickUtc = now.AddMilliseconds(600);
+            return;
+        }
+
+        // Handle SelectIconString / SelectString shop category menus (e.g. Housing Merchant sub-menus)
+        if (TryGetReadyAddon("SelectIconString", out var iconStr))
+        {
+            var vals = stackalloc AtkValue[1];
+            vals[0].Type = AtkValueType.Int;
+            vals[0].Int = 0; // First shop category
+            iconStr->FireCallback(1, vals, true);
+            nextTickUtc = now.AddMilliseconds(700);
+            return;
+        }
+
         // Look for a Housing Merchant / Material Supplier / Junkmonger nearby if Shop isn't open yet
         if (!IsAddonReady("Shop"))
         {
@@ -539,6 +567,7 @@ public sealed unsafe class AutoBuyerService : IDisposable
                     var dist = Vector3.Distance(player.Position, vendorObj.Position);
                     if (dist <= 4.0f)
                     {
+                        StopVnav();
                         var ts = TargetSystem.Instance();
                         if (ts != null) ts->InteractWithObject((GameObject*)vendorObj.Address);
                         SetStatus($"Opening {vendorObj.Name.TextValue}...", $"Abrindo {vendorObj.Name.TextValue}...");
@@ -552,6 +581,29 @@ public sealed unsafe class AutoBuyerService : IDisposable
                     nextTickUtc = now.AddMilliseconds(500);
                     return;
                 }
+            }
+
+            // Not near a Housing Merchant -> teleport to preferred residential district & walk to plaza!
+            var resHub = ResidentialHubs[Math.Clamp(Plugin.Config.PreferredResidentialDistrict, 0, ResidentialHubs.Length - 1)];
+            if (Plugin.ClientState.TerritoryType == resHub.TerritoryId)
+            {
+                if (HasVnavmesh && IsVnavReady() && !IsVnavMoving())
+                    MoveTo(resHub.MerchantPos, fly: false);
+                SetStatus($"Walking to {resHub.Name} Housing Merchant plaza...",
+                          $"Andando até a praça do Housing Merchant ({resHub.Name})...");
+                nextTickUtc = now.AddMilliseconds(600);
+                return;
+            }
+
+            if (!commandIssuedInPhase && HasLifestream)
+            {
+                StopVnav();
+                ExecuteCommand(resHub.LiCommand);
+                commandIssuedInPhase = true;
+                SetStatus($"Teleporting to {resHub.Name} (Housing Merchant)...",
+                          $"Teleportando para {resHub.Name} (Housing Merchant)...");
+                nextTickUtc = now.AddSeconds(2);
+                return;
             }
 
             SetStatus($"Open an NPC vendor for {item.ResolvedName} (x{item.MissingQty}) or click Skip »",
@@ -572,8 +624,8 @@ public sealed unsafe class AutoBuyerService : IDisposable
             return;
         }
 
-        SetStatus($"Vendor open — waiting for {item.ResolvedName} (x{item.MissingQty})...",
-                  $"NPC aberto — aguardando compra de {item.ResolvedName} (x{item.MissingQty})...");
+        SetStatus($"Vendor open — select {item.ResolvedName} (x{item.MissingQty}) or Skip »",
+                  $"NPC aberto — compre {item.ResolvedName} (x{item.MissingQty}) ou clique Pular »");
         nextTickUtc = now.AddMilliseconds(600);
     }
 
@@ -602,12 +654,13 @@ public sealed unsafe class AutoBuyerService : IDisposable
         vendor = null!;
         var player = Plugin.ObjectTable.LocalPlayer;
         if (player == null) return false;
-        var bestDist = 45f;
+        var bestDist = 120f;
         foreach (var obj in Plugin.ObjectTable)
         {
             if (obj == null) continue;
             var n = obj.Name.TextValue;
             if (n.Contains("Housing Merchant", StringComparison.OrdinalIgnoreCase)
+                || n.Contains("Housing Enthusiast", StringComparison.OrdinalIgnoreCase)
                 || n.Contains("Material Supplier", StringComparison.OrdinalIgnoreCase)
                 || n.Contains("Junkmonger", StringComparison.OrdinalIgnoreCase))
             {

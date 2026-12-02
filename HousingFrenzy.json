@@ -2,7 +2,7 @@
   "Author": "n0way02",
   "Name": "HousingFrenzy",
   "InternalName": "HousingFrenzy",
-  "AssemblyVersion": "1.0.0.0",
+  "AssemblyVersion": "1.1.0.0",
   "Punchline": "Smart Housing & Item Shopping List — scans Inventory, Retainers, Storeroom & Placed Furniture, compares NPC vs Universalis & auto-buys!",
   "Description": "Import any item list (.txt, Clipboard, or MakePlace .json), automatically check what you already own across Inventory, Saddlebag, Retainers, Housing Storeroom, and optionally Placed Furniture (native + Allagan Tools IPC), compare NPC Gil prices against Universalis across your Data Center, and auto-buy everything via Lifestream World Travel + vnavmesh! Bilingual EN / PT-BR UI.",
   "ApplicableVersion": "any",

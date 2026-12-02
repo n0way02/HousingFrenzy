@@ -25,6 +25,7 @@ public sealed class MainWindow : Window, IDisposable
 
     private readonly LuminaItemCatalog catalog;
     private readonly InventoryScannerService scanner;
+    private readonly HousingScanService housingScan;
     private readonly UniversalisClient universalis;
     private readonly AutoBuyerService buyer;
     private readonly Configuration config;
@@ -44,6 +45,7 @@ public sealed class MainWindow : Window, IDisposable
     public MainWindow(
         LuminaItemCatalog catalog,
         InventoryScannerService scanner,
+        HousingScanService housingScan,
         UniversalisClient universalis,
         AutoBuyerService buyer,
         Configuration config)
@@ -51,6 +53,7 @@ public sealed class MainWindow : Window, IDisposable
     {
         this.catalog = catalog;
         this.scanner = scanner;
+        this.housingScan = housingScan;
         this.universalis = universalis;
         this.buyer = buyer;
         this.config = config;
@@ -212,13 +215,37 @@ public sealed class MainWindow : Window, IDisposable
             RecalculateOwnershipAndPlan();
         }
 
-        // Row 3: Action buttons (Scan, Universalis, Buy All / Stop / Skip)
-        if (ImGui.Button(T("Atualizar Inventário", "Rescan Owned"), new Vector2(142, 28)))
+        // Row 3: Action buttons (Scan, Auto-Scan House, Universalis, Buy All / Stop / Skip)
+        if (ImGui.Button(T("Atualizar", "Rescan"), new Vector2(88, 28)))
             RecalculateOwnershipAndPlan();
         ImGui.SameLine();
 
+        if (housingScan.IsRunning)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, ColAmber);
+            if (ImGui.Button(T("■ Parar Scan Casa", "■ Stop House Scan"), new Vector2(142, 28)))
+                housingScan.Stop();
+            ImGui.PopStyleColor();
+        }
+        else
+        {
+            ImGui.BeginDisabled(buyer.IsRunning);
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.32f, 0.20f, 0.65f, 0.95f));
+            if (ImGui.Button(T("Auto-Scan Casa/Apt", "Auto-Scan House/Apt"), new Vector2(148, 28)))
+                housingScan.Start(() => RecalculateOwnershipAndPlan());
+            ImGui.PopStyleColor();
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(T(
+                    "Teleporta pra sua Casa/Apartamento via Lifestream, entra automaticamente,\nabre o menu da casa e lê todo o Storeroom e móveis colocados!",
+                    "Teleports to your House/Apartment via Lifestream, enters automatically,\nopens the Housing menu and scans all Storeroom & Placed Furniture!"));
+            }
+            ImGui.EndDisabled();
+        }
+        ImGui.SameLine();
+
         ImGui.BeginDisabled(isFetchingPrices || items.Count == 0);
-        if (ImGui.Button(isFetchingPrices ? T("Buscando Universalis...", "Fetching Universalis...") : T("Buscar Preços (Universalis)", "Fetch Universalis Prices"), new Vector2(196, 28)))
+        if (ImGui.Button(isFetchingPrices ? T("Buscando...", "Fetching...") : T("Preços Universalis", "Universalis Prices"), new Vector2(148, 28)))
             TriggerFetchUniversalis();
         ImGui.EndDisabled();
         ImGui.SameLine();
@@ -226,18 +253,18 @@ public sealed class MainWindow : Window, IDisposable
         if (buyer.IsRunning)
         {
             ImGui.PushStyleColor(ImGuiCol.Button, ColRed);
-            if (ImGui.Button(T("■ PARAR COMPRAS", "■ STOP BUYING"), new Vector2(150, 28)))
+            if (ImGui.Button(T("■ PARAR", "■ STOP"), new Vector2(96, 28)))
                 buyer.Stop();
             ImGui.PopStyleColor();
             ImGui.SameLine();
-            if (ImGui.Button(T("Pular Item »", "Skip Item »"), new Vector2(104, 28)))
+            if (ImGui.Button(T("Pular »", "Skip »"), new Vector2(80, 28)))
                 buyer.SkipCurrentItem();
         }
         else
         {
-            ImGui.BeginDisabled(stops.Count == 0);
+            ImGui.BeginDisabled(stops.Count == 0 || housingScan.IsRunning);
             ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.14f, 0.64f, 0.36f, 1f));
-            if (ImGui.Button(T("▶ COMPRAR TUDO (NPC + MB)", "▶ BUY ALL (NPC + MB)"), new Vector2(210, 28)))
+            if (ImGui.Button(T("▶ COMPRAR TUDO", "▶ BUY ALL"), new Vector2(150, 28)))
                 buyer.Start(stops);
             ImGui.PopStyleColor();
             ImGui.EndDisabled();
@@ -264,12 +291,16 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.SameLine(0, 10f);
         ImGui.TextColored(freeSlots >= 5 ? ColCyan : ColAmber, T($"Slots livres: {freeSlots}", $"Free slots: {freeSlots}"));
 
-        if (buyer.IsRunning || !string.IsNullOrEmpty(priceStatusEn))
+        if (buyer.IsRunning || housingScan.IsRunning || !string.IsNullOrEmpty(priceStatusEn) || !string.IsNullOrEmpty(housingScan.StatusEn))
         {
             var statusMsg = buyer.IsRunning
                 ? $"● {T(buyer.StatusPt, buyer.StatusEn)}"
-                : $"● {T(priceStatusPt, priceStatusEn)}";
-            ImGui.TextColored(buyer.IsRunning ? ColGreen : ColCyan, statusMsg);
+                : housingScan.IsRunning
+                    ? $"● {T(housingScan.StatusPt, housingScan.StatusEn)}"
+                    : !string.IsNullOrEmpty(housingScan.StatusEn) && string.IsNullOrEmpty(priceStatusEn)
+                        ? $"● {T(housingScan.StatusPt, housingScan.StatusEn)}"
+                        : $"● {T(priceStatusPt, priceStatusEn)}";
+            ImGui.TextColored(buyer.IsRunning || housingScan.IsRunning ? ColGreen : ColCyan, statusMsg);
         }
 
         // Filter row
@@ -448,6 +479,18 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.SetNextItemWidth(180);
         if (ImGui.Combo(T("Cidade preferida para Market Board", "Preferred Market Board Hub"), ref hubIdx, hubs, hubs.Length))
         { config.PreferredMarketCity = hubIdx; config.Save(); }
+
+        string[] estates = [T("Casa Privada (/li home)", "Private House (/li home)"), T("Casa da FC (/li fc)", "FC House (/li fc)"), T("Apartamento (/li apt)", "Apartment (/li apt)")];
+        var estIdx = Math.Clamp(config.PreferredEstateTarget, 0, estates.Length - 1);
+        ImGui.SetNextItemWidth(220);
+        if (ImGui.Combo(T("Propriedade para Auto-Scan do Storeroom", "Estate to Auto-Scan Storeroom"), ref estIdx, estates, estates.Length))
+        { config.PreferredEstateTarget = estIdx; config.Save(); }
+
+        string[] districts = ["Mist", "Lavender Beds", "The Goblet", "Shirogane", "Empyreum"];
+        var distIdx = Math.Clamp(config.PreferredResidentialDistrict, 0, districts.Length - 1);
+        ImGui.SetNextItemWidth(180);
+        if (ImGui.Combo(T("Área Residencial para NPC Housing Merchant", "Residential District for Housing Merchant"), ref distIdx, districts, districts.Length))
+        { config.PreferredResidentialDistrict = distIdx; config.Save(); }
 
         ImGui.Spacing();
         ImGui.Separator();

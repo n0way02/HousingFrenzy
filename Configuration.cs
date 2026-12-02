@@ -36,6 +36,12 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Preferred city hub for Market Board visits: 0 = Limsa, 1 = Gridania, 2 = Ul'dah.</summary>
     public int PreferredMarketCity { get; set; } = 0;
 
+    /// <summary>Estate to auto-enter when scanning Storeroom &amp; Placed Furniture: 0 = Private House, 1 = FC House, 2 = Apartment.</summary>
+    public int PreferredEstateTarget { get; set; } = 0;
+
+    /// <summary>Preferred residential ward for Housing Merchant NPC shopping: 0 = Mist, 1 = Lavender Beds, 2 = The Goblet, 3 = Shirogane, 4 = Empyreum.</summary>
+    public int PreferredResidentialDistrict { get; set; } = 0;
+
     /// <summary>
     /// Built-in local cache of Retainer / Storeroom / Placed Furniture counts (updated automatically
     /// whenever the user opens a retainer or enters their house, as a fallback if Allagan Tools isn't installed).

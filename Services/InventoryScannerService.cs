@@ -140,6 +140,25 @@ public sealed unsafe class InventoryScannerService
             Plugin.Config.Save();
     }
 
+    public void ForceHousingSnapshotNow()
+    {
+        if (!Plugin.ClientState.IsLoggedIn) return;
+        var cid = Plugin.PlayerState.ContentId;
+        if (cid == 0) return;
+
+        var im = InventoryManager.Instance();
+        if (im == null) return;
+
+        var storeroomCounts = ReadContainers(im, StoreroomTypes);
+        UpsertSnapshot(cid, "storeroom", storeroomCounts);
+
+        var placedCounts = ReadContainers(im, PlacedFurnitureTypes);
+        UpsertSnapshot(cid, "placed", placedCounts);
+
+        UpdateCacheStats(cid);
+        Plugin.Config.Save();
+    }
+
     public void RefreshOwnership(IReadOnlyList<ShoppingListItem> items)
     {
         var cid = Plugin.ClientState.IsLoggedIn ? Plugin.PlayerState.ContentId : 0UL;
