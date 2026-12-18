@@ -145,12 +145,17 @@ public sealed class MainWindow : Window, IDisposable
         }
         ImGui.SameLine();
         ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.95f, 0.32f, 0.38f, 0.88f));
-        if (ImGui.Button("♥ Ko-fi", new Vector2(90, 24)))
-        {
-            try { Process.Start(new ProcessStartInfo("https://ko-fi.com/n0way02") { UseShellExecute = true }); }
-            catch { }
-        }
+        if (ImGui.Button("♥ Support", new Vector2(90, 24)))
+            ImGui.OpenPopup("##HfSupportMenu");
         ImGui.PopStyleColor();
+        if (ImGui.BeginPopup("##HfSupportMenu"))
+        {
+            if (ImGui.MenuItem("Ko-fi  (ko-fi.com/n0way02)"))
+                try { Process.Start(new ProcessStartInfo("https://ko-fi.com/n0way02") { UseShellExecute = true }); } catch { }
+            if (ImGui.MenuItem("Patreon  (patreon.com/cw/n0way02)"))
+                try { Process.Start(new ProcessStartInfo("https://www.patreon.com/cw/n0way02") { UseShellExecute = true }); } catch { }
+            ImGui.EndPopup();
+        }
         ImGui.Separator();
     }
 
