@@ -133,10 +133,21 @@ public sealed class MainWindow : Window, IDisposable
 
         ImGui.SameLine();
         var availW = ImGui.GetContentRegionAvail().X;
-        var rightW = 162f;
+        var rightW = 252f;
         if (availW > rightW)
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + (availW - rightW));
 
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.18f, 0.08f, 0.30f, 0.92f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.72f, 0.22f, 0.22f, 1f));
+        if (ImGui.Button(T("Reportar Bug", "Report Bug"), new Vector2(84, 24)))
+        {
+            try { Process.Start(new ProcessStartInfo("https://github.com/n0way02/HousingFrenzy/issues/new") { UseShellExecute = true }); } catch { }
+        }
+        ImGui.PopStyleColor(2);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(T("Abrir GitHub Issues para reportar um bug ou sugerir melhoria", "Open GitHub Issues to report a bug or suggest a feature"));
+
+        ImGui.SameLine();
         var isEn = config.Language == "en";
         if (ImGui.Button(isEn ? "EN / PT" : "PT / EN", new Vector2(64, 24)))
         {
