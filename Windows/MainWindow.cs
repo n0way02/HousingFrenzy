@@ -275,7 +275,7 @@ public sealed class MainWindow : Window, IDisposable
             ImGui.BeginDisabled(stops.Count == 0);
             ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.14f, 0.64f, 0.36f, 1f));
             if (ImGui.Button(T("▶ COMPRAR TUDO", "▶ BUY ALL"), new Vector2(150, 28)))
-                buyer.Start(stops);
+                buyer.Start(stops, quotes);
             ImGui.PopStyleColor();
             ImGui.EndDisabled();
         }
@@ -382,7 +382,7 @@ public sealed class MainWindow : Window, IDisposable
 
                 ImGui.TableNextColumn();
                 if (item.EstimatedTotalCost > 0)
-                    ImGui.TextUnformatted($"{item.EstimatedTotalCost:N0}g");
+                    ImGui.TextUnformatted(FormatCost(item.EstimatedTotalCost, item.CurrencyName));
                 else
                     ImGui.TextDisabled("—");
             }
@@ -399,7 +399,7 @@ public sealed class MainWindow : Window, IDisposable
                 ImGui.TextColored(ColGreen, T("✓ Já possui", "✓ Already Owned"));
                 break;
             case AcquisitionSource.NpcVendor:
-                ImGui.TextColored(ColCyan, $"NPC ({item.NpcUnitPrice:N0}g) — {item.NpcVendorHint}");
+                ImGui.TextColored(ColCyan, $"NPC ({FormatCost(item.NpcUnitPrice, item.CurrencyName)}) — {item.NpcVendorHint}");
                 break;
             case AcquisitionSource.MarketBoard:
                 var priceTxt = item.EstimatedUnitPrice > 0 ? $" ({item.EstimatedUnitPrice:N0}g/un)" : string.Empty;
@@ -438,7 +438,7 @@ public sealed class MainWindow : Window, IDisposable
                 foreach (var it in s.Items)
                 {
                     var doneTag = it.MissingQty == 0 ? " ✓" : string.Empty;
-                    ImGui.BulletText($"{it.MissingQty}x {it.ResolvedName}  —  ~{it.EstimatedUnitPrice:N0}g/un (Total: {it.EstimatedTotalCost:N0}g){doneTag}");
+                    ImGui.BulletText($"{it.MissingQty}x {it.ResolvedName}  —  ~{FormatCost(it.EstimatedUnitPrice, it.CurrencyName)}/un (Total: {FormatCost(it.EstimatedTotalCost, it.CurrencyName)}){doneTag}");
                 }
             }
         }
@@ -496,6 +496,36 @@ public sealed class MainWindow : Window, IDisposable
         if (ImGui.Combo(T("Área Residencial (para ir ao Housing Merchant)", "Residential Ward (for Housing Merchant NPC)"), ref estIdx, estates, estates.Length))
         { config.PreferredEstateTarget = estIdx; config.Save(); }
 
+        string[] npcLocs =
+        [
+            T("Housing Merchant (Fora / Distrito)", "Outdoor Housing Merchant (Residential Ward)"),
+            T("Apartment Merchant (Dentro do Lobby — Sem Enrosco)", "Apartment Lobby Merchant (Inside Lobby — Anti-Stuck)")
+        ];
+        var npcLocIdx = Math.Clamp(config.PreferredHousingNpcLocation, 0, npcLocs.Length - 1);
+        ImGui.SetNextItemWidth(340);
+        if (ImGui.Combo(T("Onde comprar móveis de NPC", "Housing NPC Location"), ref npcLocIdx, npcLocs, npcLocs.Length))
+        { config.PreferredHousingNpcLocation = npcLocIdx; config.Save(); }
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.TextColored(ColGold, T("Tintas (Dyes)", "Dyes"));
+        var buyDyes = config.BuyDyes;
+        if (ImGui.Checkbox(T("Comprar Tintas (desmarcado = pular todas as tintas)", "Buy Dyes (unchecked = skip all dyes)"), ref buyDyes))
+        {
+            config.BuyDyes = buyDyes;
+            config.Save();
+            RecalculateOwnershipAndPlan();
+        }
+        ImGui.BeginDisabled(!config.BuyDyes);
+        var buyExp = config.BuyExpensiveDyes;
+        if (ImGui.Checkbox(T("Comprar Tintas Caras (Pure White / Jet Black)", "Buy Expensive Dyes (Pure White / Jet Black)"), ref buyExp))
+        {
+            config.BuyExpensiveDyes = buyExp;
+            config.Save();
+            RecalculateOwnershipAndPlan();
+        }
+        ImGui.EndDisabled();
+
         ImGui.Spacing();
         if (ImGui.Button(T($"Limpar Cache das Casas Salvas ({scanner.SavedHousesCount})", $"Clear Saved Houses Cache ({scanner.SavedHousesCount})"), new Vector2(260, 26)))
         {
@@ -512,6 +542,13 @@ public sealed class MainWindow : Window, IDisposable
             "Tip: To read Retainers and Housing Storeroom/Placed Furniture from any zone, install Allagan Tools — or simply open each Retainer / enter your house once so HousingFrenzy caches them automatically!"));
 
         ImGui.EndChild();
+    }
+
+    private static string FormatCost(long amount, string currency)
+    {
+        if (string.IsNullOrWhiteSpace(currency) || string.Equals(currency, "Gil", StringComparison.OrdinalIgnoreCase))
+            return $"{amount:N0}g";
+        return $"{amount:N0} {currency}";
     }
 
     private bool MatchesFilter(ShoppingListItem item)

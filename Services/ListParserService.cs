@@ -211,10 +211,13 @@ public static partial class ListParserService
         ResolvedName = info.Name,
         RequiredQty = qty,
         IsMarketable = info.IsMarketable,
-        IsNpcVendorItem = info.IsSoldByGilNpc,
+        IsDye = info.IsDye,
+        IsExpensiveDye = info.IsExpensiveDye,
+        IsNpcVendorItem = info.IsSoldByGilNpc || info.VendorSources.Count > 0,
         NpcUnitPrice = info.NpcGilPrice,
         MaxStackSize = info.MaxStackSize,
         NpcVendorHint = info.NpcHint,
+        VendorSources = info.VendorSources,
     };
 
     private static ShoppingListItem BuildUnresolved(string rawName, int qty) => new()

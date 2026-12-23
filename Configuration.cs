@@ -34,6 +34,10 @@ public sealed class Configuration : IPluginConfiguration
     public bool AllowOversizedStacks { get; set; } = false;
     public bool OnlyNqsOnMarketBoard { get; set; } = false;
 
+    // ── Dye Purchasing Toggles (both OFF by default!) ──
+    public bool BuyDyes { get; set; } = false;
+    public bool BuyExpensiveDyes { get; set; } = false;
+
     /// <summary>Preferred city hub for Market Board visits: 0 = Limsa, 1 = Gridania, 2 = Ul'dah.</summary>
     public int PreferredMarketCity { get; set; } = 0;
 
@@ -42,6 +46,9 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>Preferred residential ward for Housing Merchant NPC shopping: 0 = Mist, 1 = Lavender Beds, 2 = The Goblet, 3 = Shirogane, 4 = Empyreum.</summary>
     public int PreferredResidentialDistrict { get; set; } = 0;
+
+    /// <summary>Where to buy Housing Merchant items: 0 = Outdoor Residential Ward, 1 = Inside Apartment Lobby (avoids Shirogane vnavmesh stuck).</summary>
+    public int PreferredHousingNpcLocation { get; set; } = 0;
 
     /// <summary>
     /// Built-in local cache of Retainer / Storeroom / Placed Furniture counts (updated automatically

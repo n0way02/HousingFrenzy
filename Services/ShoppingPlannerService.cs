@@ -8,7 +8,9 @@ namespace HousingFrenzy.Services;
 /// <summary>
 /// Builds the optimal shopping plan comparing:
 ///   1) Already owned items (respecting IncludePlacedFurniture toggle!)
-///   2) NPC GilShop Vendors (cheaper &amp; instant!)
+///   2) NPC Vendors (Residential Housing Merchant, Apartment Lobby Merchant, Gold Saucer MGP,
+///      Doman Enclave, Allied Societies &amp; SpecialShop currency vendors) with live Quest unlock
+///      and MGP/Currency balance validation!
 ///   3) Universalis DC-wide Market Board listings grouped by World (respecting MinSavingsToTravelGil &amp; Stack rules).
 /// </summary>
 public static class ShoppingPlannerService
@@ -19,15 +21,21 @@ public static class ShoppingPlannerService
         string homeWorldName,
         Configuration cfg)
     {
-        var npcItems = new List<ShoppingListItem>();
+        var npcStopsByKey = new Dictionary<string, (NpcVendorSource? Vendor, string Label, List<ShoppingListItem> Items)>(StringComparer.OrdinalIgnoreCase);
         var mbByWorld = new Dictionary<string, List<ShoppingListItem>>(StringComparer.OrdinalIgnoreCase);
+
+        // Track cumulative currency reservations across items in the plan (e.g. multiple MGP items!)
+        var reservedCurrency = new Dictionary<uint, long>();
 
         foreach (var item in items)
         {
             item.TargetWorld = string.Empty;
+            item.CurrencyName = "Gil";
             item.EstimatedUnitPrice = 0;
             item.EstimatedTotalCost = 0;
             item.HomeWorldUnitPrice = 0;
+            item.SelectedVendor = null;
+            item.RunNote = string.Empty;
 
             if (item.ItemId == 0)
             {
@@ -41,6 +49,23 @@ public static class ShoppingPlannerService
                 continue;
             }
 
+            // Respect Dye purchasing toggles (both OFF by default!)
+            if (item.IsDye)
+            {
+                if (!cfg.BuyDyes)
+                {
+                    item.PlannedSource = AcquisitionSource.UntradableOrManual;
+                    item.RunNote = "Dye skipped (enable 'Buy Dyes' in Settings)";
+                    continue;
+                }
+                if (item.IsExpensiveDye && !cfg.BuyExpensiveDyes)
+                {
+                    item.PlannedSource = AcquisitionSource.UntradableOrManual;
+                    item.RunNote = "Expensive Dye skipped (enable 'Buy Pure White / Jet Black' in Settings)";
+                    continue;
+                }
+            }
+
             // Compute best Home World MB quote and best DC World MB quote
             UniversalisListingInfo? bestHome = null;
             UniversalisListingInfo? bestDc = null;
@@ -52,7 +77,6 @@ public static class ShoppingPlannerService
                     && (cfg.AllowOversizedStacks || l.Quantity <= item.MissingQty)
                     && l.PricePerUnit <= cfg.MaxSingleItemGilCap).ToList();
 
-                // If strict stack filter returned nothing, fall back to smallest listing
                 if (candidates.Count == 0 && !cfg.AllowOversizedStacks)
                 {
                     candidates = quote.Listings.Where(l =>
@@ -72,25 +96,47 @@ public static class ShoppingPlannerService
 
             item.HomeWorldUnitPrice = bestHome?.PricePerUnit ?? 0;
 
-            // 1. Check NPC Vendor option
-            if (item.IsNpcVendorItem && item.NpcUnitPrice > 0)
+            // 1. Evaluate NPC Vendors (GilShop + SpecialShop MGP/Currency) with live Quest & Balance checks!
+            var bestMbPrice = bestDc?.PricePerUnit ?? int.MaxValue;
+            if (TrySelectNpcVendor(item, bestMbPrice, cfg, reservedCurrency, out var chosenVendor, out var blockReason))
             {
-                var bestMbPrice = bestDc?.PricePerUnit ?? int.MaxValue;
-                if (!item.IsMarketable || (cfg.PreferNpcWhenCheaper && item.NpcUnitPrice <= bestMbPrice))
+                item.PlannedSource = AcquisitionSource.NpcVendor;
+                item.SelectedVendor = chosenVendor;
+                item.NpcUnitPrice = chosenVendor != null ? chosenVendor.UnitCost : item.NpcUnitPrice;
+                item.EstimatedUnitPrice = item.NpcUnitPrice;
+                item.EstimatedTotalCost = (long)item.NpcUnitPrice * item.MissingQty;
+
+                if (chosenVendor != null)
                 {
-                    item.PlannedSource = AcquisitionSource.NpcVendor;
-                    item.TargetWorld = homeWorldName;
-                    item.EstimatedUnitPrice = item.NpcUnitPrice;
-                    item.EstimatedTotalCost = (long)item.NpcUnitPrice * item.MissingQty;
-                    npcItems.Add(item);
-                    continue;
+                    item.TargetWorld = chosenVendor.DisplayLocation;
+                    item.CurrencyName = chosenVendor.CurrencyName;
+                    item.NpcVendorHint = chosenVendor.IsGil
+                        ? chosenVendor.DisplayLocation
+                        : $"{chosenVendor.DisplayLocation} ({chosenVendor.UnitCost:N0} {chosenVendor.CurrencyName})";
+
+                    if (!chosenVendor.IsGil)
+                    {
+                        reservedCurrency.TryGetValue(chosenVendor.CurrencyItemId, out var prevRes);
+                        reservedCurrency[chosenVendor.CurrencyItemId] = prevRes + item.EstimatedTotalCost;
+                    }
+
+                    AddNpcStopItem(npcStopsByKey, chosenVendor.StopKey, chosenVendor, chosenVendor.DisplayLocation, item);
                 }
+                else
+                {
+                    var label = string.IsNullOrWhiteSpace(homeWorldName) ? "NPC Vendor" : $"{homeWorldName} (Housing Merchant)";
+                    item.TargetWorld = label;
+                    AddNpcStopItem(npcStopsByKey, "RESIDENTIAL_MERCHANT", null, label, item);
+                }
+                continue;
             }
 
-            // 2. Non-marketable / manual item
+            // 2. Non-marketable / manual item (surface exact Quest Lock or insufficient MGP/Currency warning!)
             if (!item.IsMarketable)
             {
                 item.PlannedSource = AcquisitionSource.UntradableOrManual;
+                if (!string.IsNullOrEmpty(blockReason))
+                    item.RunNote = blockReason;
                 continue;
             }
 
@@ -120,7 +166,6 @@ public static class ShoppingPlannerService
             }
             else
             {
-                // Marketable but no Universalis listing found yet — assign to Home World for live check
                 item.PlannedSource = AcquisitionSource.MarketBoard;
                 item.TargetWorld = string.IsNullOrWhiteSpace(homeWorldName) ? "Home World" : homeWorldName;
                 if (!mbByWorld.TryGetValue(item.TargetWorld, out var worldList))
@@ -133,22 +178,22 @@ public static class ShoppingPlannerService
         }
 
         var stops = new List<WorldShoppingStop>();
-        WorldShoppingStop? npcStop = null;
 
-        if (npcItems.Count > 0)
-        {
-            npcStop = new WorldShoppingStop
+        // Build grouped NPC stops (Residential first, Apartment Lobby second, then Gold Saucer / Doman / Cities)
+        var npcStops = npcStopsByKey.Values
+            .OrderBy(x => x.Vendor == null || x.Vendor.IsResidentialWard ? 0 : x.Vendor.IsApartmentLobby ? 1 : 2)
+            .Select(x => new WorldShoppingStop
             {
-                WorldName = string.IsNullOrWhiteSpace(homeWorldName) ? "NPC Vendor" : $"{homeWorldName} (NPC)",
+                WorldName = x.Label,
                 IsNpcStop = true,
-                Items = npcItems,
-                EstimatedCost = npcItems.Sum(i => i.EstimatedTotalCost),
-            };
-        }
+                TargetNpcVendor = x.Vendor,
+                Items = x.Items,
+                EstimatedCost = x.Items.Sum(i => i.EstimatedTotalCost),
+            })
+            .ToList();
 
-        // Order: NPC first (default) OR Market Board first (when cfg.BuyMarketBoardFirst is enabled!)
-        if (!cfg.BuyMarketBoardFirst && npcStop != null)
-            stops.Add(npcStop);
+        if (!cfg.BuyMarketBoardFirst)
+            stops.AddRange(npcStops);
 
         // Home World MB stop first (no World Travel needed!)
         if (!string.IsNullOrWhiteSpace(homeWorldName) && mbByWorld.Remove(homeWorldName, out var homeMbItems))
@@ -162,21 +207,104 @@ public static class ShoppingPlannerService
             });
         }
 
-        // Other DC Worlds ordered by item count descending
-        foreach (var (world, list) in mbByWorld.OrderByDescending(kv => kv.Value.Count))
+        // Remaining DC Worlds ordered by most items first
+        foreach (var (world, wItems) in mbByWorld.OrderByDescending(kv => kv.Value.Count))
         {
             stops.Add(new WorldShoppingStop
             {
                 WorldName = world,
                 IsNpcStop = false,
-                Items = list,
-                EstimatedCost = list.Sum(i => i.EstimatedTotalCost),
+                Items = wItems,
+                EstimatedCost = wItems.Sum(i => i.EstimatedTotalCost),
             });
         }
 
-        if (cfg.BuyMarketBoardFirst && npcStop != null)
-            stops.Add(npcStop);
+        if (cfg.BuyMarketBoardFirst)
+            stops.AddRange(npcStops);
 
         return stops;
+    }
+
+    private static bool TrySelectNpcVendor(
+        ShoppingListItem item,
+        int bestMbPrice,
+        Configuration cfg,
+        Dictionary<uint, long> reservedCurrency,
+        out NpcVendorSource? selected,
+        out string blockReason)
+    {
+        selected = null;
+        blockReason = string.Empty;
+
+        // Evaluate all Lumina-indexed VendorSources (already sorted by accessibility priority!)
+        if (item.VendorSources.Count > 0)
+        {
+            string? firstQuestLock = null;
+            string? firstCurrencyShort = null;
+
+            foreach (var v in item.VendorSources)
+            {
+                // For marketable items, only pick Gil NPC vendors when PreferNpcWhenCheaper & cheaper than MB.
+                // Non-marketable items can use BOTH Gil and SpecialShop (MGP, Bicolor, Scrips, etc.)!
+                if (item.IsMarketable)
+                {
+                    if (!v.IsGil) continue;
+                    if (!cfg.PreferNpcWhenCheaper || v.UnitCost > bestMbPrice) continue;
+                }
+
+                // 1. Check Quest unlock!
+                if (v.RequiredQuestId != 0 && !LuminaItemCatalog.IsQuestCompleted(v.RequiredQuestId))
+                {
+                    firstQuestLock ??= string.IsNullOrWhiteSpace(v.RequiredQuestName)
+                        ? $"Locked (Quest #{v.RequiredQuestId})"
+                        : $"Locked: requires quest '{v.RequiredQuestName}'";
+                    continue;
+                }
+
+                // 2. Check MGP / Special Currency balance BEFORE scheduling a trip!
+                if (!v.IsGil)
+                {
+                    var totalNeeded = (long)v.UnitCost * item.MissingQty;
+                    var balance = LuminaItemCatalog.GetCurrencyBalance(v.CurrencyItemId);
+                    reservedCurrency.TryGetValue(v.CurrencyItemId, out var alreadyReserved);
+                    var available = Math.Max(0L, balance - alreadyReserved);
+                    if (available < totalNeeded)
+                    {
+                        firstCurrencyShort ??= $"Not enough {v.CurrencyName} (need {totalNeeded:N0}, have {available:N0})";
+                        continue;
+                    }
+                }
+
+                selected = v;
+                return true;
+            }
+
+            blockReason = firstCurrencyShort ?? firstQuestLock ?? string.Empty;
+            return false;
+        }
+
+        // Legacy fallback for GilShop items with no mapped ENpcBase coordinate
+        if (item.IsNpcVendorItem && item.NpcUnitPrice > 0)
+        {
+            if (!item.IsMarketable || (cfg.PreferNpcWhenCheaper && item.NpcUnitPrice <= bestMbPrice))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static void AddNpcStopItem(
+        Dictionary<string, (NpcVendorSource? Vendor, string Label, List<ShoppingListItem> Items)> map,
+        string key,
+        NpcVendorSource? vendor,
+        string label,
+        ShoppingListItem item)
+    {
+        if (!map.TryGetValue(key, out var entry))
+        {
+            entry = (vendor, label, []);
+            map[key] = entry;
+        }
+        entry.Items.Add(item);
     }
 }
